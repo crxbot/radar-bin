@@ -17,6 +17,7 @@ import h5py
 import numpy as np
 import requests
 from pyproj import Transformer
+from scipy import ndimage
 
 from bin_px250 import COMP_PROJDEF, LL_X, LL_Y, build_composite_cached   # liegt im selben scripts/-Ordner
 
@@ -55,11 +56,22 @@ SLEET_MMH_THRESHOLDS: list[tuple[float, float, int]] = [
 
 MIN_PRECIP_RATE_MMH = 0.019
 
-# Luecken-Pixel (HX sieht Niederschlag, HymecNG hat keine Klasse):
-# Es wird KEIN Typ geraten.
-#   True  -> Luecke als normaler Regen zeichnen
-#   False -> Luecke bleibt leer (wird nicht angezeigt)
-GAP_FALLBACK_TO_RAIN = False
+# Luecken-Pixel: HX sieht Niederschlag, HymecNG hat dort keine Klasse.
+# Der Typ wird per GEWICHTETER Abstimmung der bekannten HymecNG-Pixel in der Umgebung
+# bestimmt (Gauss-Gewichtung statt Rechteckfenster -> keine Vierecke, weiche Raender).
+GAP_SIGMA_PX = 6.0
+# Mindest-Gewicht bekannter HymecNG-Pixel. 0.02 entspricht bei sigma 6 grob 4-5 Pixeln
+# in direkter Naehe. Darunter hat HymecNG "wirklich nichts" -> GAP_NOINFO_MODE greift.
+GAP_MIN_WEIGHT = 0.02
+# Welche Typen duerfen in Luecken hinein ausgedehnt werden?
+# 3 Regen, 4/5 gefrierender Regen, 6 Schneeregen, 7 Schnee. Graupel (8) und Hagel (9/10)
+# absichtlich NICHT, weil sie ohne Messung zu riskant sind.
+GAP_SPREAD_CODES = (3, 4, 5, 6, 7)
+# Wenn HymecNG in der Umgebung gar nichts hat:
+#   "rain" -> als Regen zeichnen, aber nur ab GAP_NOINFO_MIN_RATE_MMH (filtert Rauschen)
+#   "none" -> leer lassen
+GAP_NOINFO_MODE = "rain"
+GAP_NOINFO_MIN_RATE_MMH = 0.1
 
 NODATA_CLASS = -1
 NODATA_BYTE = 255
@@ -352,13 +364,37 @@ def refine_with_hybrid_strategy(
     refined[m] = SLEET_MMH_THRESHOLDS[0][2]
 
     # Luecken: HX sieht Niederschlag, HymecNG hat keine Klasse.
-    # Keinen Typ raten -> als Regen behandeln oder weglassen.
-    gap = has_rain & ~np.isin(class_arr, PRECIP_SOURCE_CODES)
-    if GAP_FALLBACK_TO_RAIN:
+    cls = np.where(class_arr == 2, 3, class_arr)
+    gap = has_rain & ~np.isin(cls, PRECIP_SOURCE_CODES)
+    if gap.any():
+        def smooth(mask: np.ndarray) -> np.ndarray:
+            return ndimage.gaussian_filter(
+                mask.astype(np.float32), sigma=GAP_SIGMA_PX, mode="constant", truncate=3.0
+            )
+
+        weight_known = smooth(np.isin(cls, PRECIP_SOURCE_CODES))
+        has_info = weight_known >= GAP_MIN_WEIGHT
+
+        spread = np.array(GAP_SPREAD_CODES)
+        votes = np.stack([smooth(cls == c) for c in spread])
+        gap_type = np.where(has_info, spread[np.argmax(votes, axis=0)], 3)
+
+        fill = gap & has_info
+        if GAP_NOINFO_MODE == "rain":
+            fill |= gap & ~has_info & (rate >= GAP_NOINFO_MIN_RATE_MMH)
+
         for lower, upper, new_code in RAIN_MMH_THRESHOLDS:
-            m = gap & (rate >= lower) & (rate < upper)
+            m = fill & (gap_type == 3) & (rate >= lower) & (rate < upper)
             refined[m] = new_code
-    # sonst bleiben die Luecken unveraendert (nicht angezeigt)
+        for lower, upper, new_code in SNOW_MMH_THRESHOLDS:
+            m = fill & (gap_type == 7) & (rate >= lower) & (rate < upper)
+            refined[m] = new_code
+        for lower, upper, new_code in SLEET_MMH_THRESHOLDS:
+            m = fill & (gap_type == 6) & (rate >= lower) & (rate < upper)
+            refined[m] = new_code
+        for c in (4, 5):
+            if c in GAP_SPREAD_CODES:
+                refined[fill & (gap_type == c)] = c
 
     return refined
 
