@@ -61,11 +61,18 @@ HAIL_TYPE_CODES = {9, 10}
 
 MIN_PRECIP_RATE_MMH = 0.019
 
-# Max. Entfernung (in Pixeln = km), bis zu der ein Luecken-Pixel den Typ
-# eines bekannten HymecNG-Nachbarn uebernehmen darf.
-GAP_MAX_TYPE_DIST_PX = 15
-# Was passiert jenseits davon?
-#   True  -> als normaler Regen behandeln
+# Typ fuer Luecken-Pixel (HX sieht Niederschlag, HymecNG hat keine Klasse):
+# Es zaehlt die Mehrheit der bekannten HymecNG-Pixel im Fenster (Radius in Pixeln = km),
+# nicht ein einzelnes Nachbarpixel.
+GAP_WINDOW_RADIUS_PX = 10
+# Mindestanzahl bekannter HymecNG-Niederschlagspixel im Fenster. Darunter ist die
+# Umgebung zu duenn -> kein Typ wird uebernommen (Einzelpixel erzeugen keine Kreise).
+GAP_MIN_KNOWN_PIXELS = 15
+# Ein Typ (Schnee / Schneeregen / Hagel+gefr. Regen+Graupel) muss MEHR als diesen
+# Anteil der bekannten Pixel im Fenster stellen, sonst gilt die Luecke als Regen.
+GAP_TYPE_MIN_SHARE = 0.5
+# Wenn zu wenig bekannte Pixel im Fenster sind:
+#   True  -> Luecke als normaler Regen behandeln
 #   False -> Luecke bleibt ungefuellt (wird nicht angezeigt)
 GAP_FALLBACK_TO_RAIN = True
 
@@ -359,30 +366,42 @@ def refine_with_hybrid_strategy(
     m = (class_arr == 6) & has_rain & (refined == 6)
     refined[m] = SLEET_MMH_THRESHOLDS[0][2]
 
-    # Naechstgelegenen bekannten Niederschlagstyp bestimmen (mit Distanzlimit)
+    # Typ fuer Luecken per Mehrheit in der Umgebung bestimmen
     known_type = np.isin(class_arr, PRECIP_SOURCE_CODES)
-    if known_type.any():
-        dist, (ir, ic) = ndimage.distance_transform_edt(~known_type, return_indices=True)
-        nearest_type = class_arr[ir, ic]
-        near_enough = dist <= GAP_MAX_TYPE_DIST_PX
-    else:
-        nearest_type = np.full(class_arr.shape, 3, dtype=class_arr.dtype)
-        near_enough = np.zeros(class_arr.shape, dtype=bool)
-
-    # Zu weit entfernt -> Typ des Nachbarn ist nicht vertrauenswuerdig
-    nearest_type = np.where(near_enough, nearest_type, 3)
-
-    is_snow_type = near_enough & np.isin(nearest_type, tuple(SNOW_TYPE_CODES))
-    is_sleet_type = near_enough & np.isin(nearest_type, tuple(SLEET_TYPE_CODES))
-    is_preserved_type = near_enough & np.isin(
-        nearest_type, tuple(FREEZING_RAIN_TYPE_CODES | {8} | HAIL_TYPE_CODES)
+    snow_known = np.isin(class_arr, tuple(SNOW_TYPE_CODES))
+    sleet_known = np.isin(class_arr, tuple(SLEET_TYPE_CODES))
+    preserved_known = np.isin(
+        class_arr, tuple(FREEZING_RAIN_TYPE_CODES | {8} | HAIL_TYPE_CODES)
     )
+
+    win = 2 * GAP_WINDOW_RADIUS_PX + 1
+
+    def window_count(mask: np.ndarray) -> np.ndarray:
+        """Anzahl True-Pixel im (win x win)-Fenster um jedes Pixel."""
+        frac = ndimage.uniform_filter(mask.astype(np.float32), size=win, mode="constant")
+        return np.rint(frac * (win * win))
+
+    n_known = window_count(known_type)
+    enough_info = n_known >= GAP_MIN_KNOWN_PIXELS
+    denom = np.maximum(n_known, 1.0)
+
+    # strikt ">" -> hoechstens ein Typ kann die Mehrheit haben
+    is_snow_type = enough_info & (window_count(snow_known) / denom > GAP_TYPE_MIN_SHARE)
+    is_sleet_type = enough_info & (window_count(sleet_known) / denom > GAP_TYPE_MIN_SHARE)
+    is_preserved_type = enough_info & (window_count(preserved_known) / denom > GAP_TYPE_MIN_SHARE)
     is_rain_type = ~is_snow_type & ~is_sleet_type & ~is_preserved_type
+
+    # Konkreter Code (4/5/8/9/10) kommt vom naechsten Pixel dieser Gruppe
+    if preserved_known.any():
+        _, (pr, pc) = ndimage.distance_transform_edt(~preserved_known, return_indices=True)
+        nearest_type = class_arr[pr, pc]
+    else:
+        nearest_type = class_arr
 
     # Luecken fuellen (HX hat Niederschlag, HymecNG nichts Konkretes)
     gap = has_rain & ~np.isin(class_arr, PRECIP_SOURCE_CODES)
     if not GAP_FALLBACK_TO_RAIN:
-        gap &= near_enough
+        gap &= enough_info
 
     for lower, upper, new_code in RAIN_MMH_THRESHOLDS:
         m = gap & is_rain_type & (rate >= lower) & (rate < upper)
