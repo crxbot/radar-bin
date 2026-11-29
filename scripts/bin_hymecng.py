@@ -61,6 +61,14 @@ HAIL_TYPE_CODES = {9, 10}
 
 MIN_PRECIP_RATE_MMH = 0.019
 
+# Max. Entfernung (in Pixeln = km), bis zu der ein Luecken-Pixel den Typ
+# eines bekannten HymecNG-Nachbarn uebernehmen darf.
+GAP_MAX_TYPE_DIST_PX = 15
+# Was passiert jenseits davon?
+#   True  -> als normaler Regen behandeln
+#   False -> Luecke bleibt ungefuellt (wird nicht angezeigt)
+GAP_FALLBACK_TO_RAIN = True
+
 NODATA_CLASS = -1
 NODATA_BYTE = 255
 THUNDER_CODE = 200
@@ -76,7 +84,7 @@ LIGHTNING_PRECIP_MMH_THRESHOLD = 0.019
 
 BERLIN = ZoneInfo("Europe/Berlin")
 
-# Z-R 
+# Z-R
 #   bis ca. 41 dBZ: Z = 300 * R^1.4,  darüber: Z = 77 * R^1.9
 ZR_LOW_A, ZR_LOW_B = 300.0, 1.4
 ZR_HIGH_A, ZR_HIGH_B = 77.0, 1.9
@@ -351,21 +359,30 @@ def refine_with_hybrid_strategy(
     m = (class_arr == 6) & has_rain & (refined == 6)
     refined[m] = SLEET_MMH_THRESHOLDS[0][2]
 
-    # Naechstgelegenen bekannten Niederschlagstyp bestimmen
+    # Naechstgelegenen bekannten Niederschlagstyp bestimmen (mit Distanzlimit)
     known_type = np.isin(class_arr, PRECIP_SOURCE_CODES)
     if known_type.any():
-        _, (ir, ic) = ndimage.distance_transform_edt(~known_type, return_indices=True)
+        dist, (ir, ic) = ndimage.distance_transform_edt(~known_type, return_indices=True)
         nearest_type = class_arr[ir, ic]
+        near_enough = dist <= GAP_MAX_TYPE_DIST_PX
     else:
         nearest_type = np.full(class_arr.shape, 3, dtype=class_arr.dtype)
+        near_enough = np.zeros(class_arr.shape, dtype=bool)
 
-    is_snow_type = np.isin(nearest_type, tuple(SNOW_TYPE_CODES))
-    is_sleet_type = np.isin(nearest_type, tuple(SLEET_TYPE_CODES))
-    is_preserved_type = np.isin(nearest_type, tuple(FREEZING_RAIN_TYPE_CODES | {8} | HAIL_TYPE_CODES))
+    # Zu weit entfernt -> Typ des Nachbarn ist nicht vertrauenswuerdig
+    nearest_type = np.where(near_enough, nearest_type, 3)
+
+    is_snow_type = near_enough & np.isin(nearest_type, tuple(SNOW_TYPE_CODES))
+    is_sleet_type = near_enough & np.isin(nearest_type, tuple(SLEET_TYPE_CODES))
+    is_preserved_type = near_enough & np.isin(
+        nearest_type, tuple(FREEZING_RAIN_TYPE_CODES | {8} | HAIL_TYPE_CODES)
+    )
     is_rain_type = ~is_snow_type & ~is_sleet_type & ~is_preserved_type
 
     # Luecken fuellen (HX hat Niederschlag, HymecNG nichts Konkretes)
     gap = has_rain & ~np.isin(class_arr, PRECIP_SOURCE_CODES)
+    if not GAP_FALLBACK_TO_RAIN:
+        gap &= near_enough
 
     for lower, upper, new_code in RAIN_MMH_THRESHOLDS:
         m = gap & is_rain_type & (rate >= lower) & (rate < upper)
