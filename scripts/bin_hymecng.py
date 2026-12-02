@@ -56,9 +56,7 @@ SLEET_MMH_THRESHOLDS: list[tuple[float, float, int]] = [
 MIN_PRECIP_RATE_MMH = 0.019
 
 # Luecken-Pixel (HX sieht Niederschlag, HymecNG hat dort keine Klasse):
-# Es wird nichts ergaenzt. HymecNG bestimmt allein, ob und welcher Typ
-# Niederschlag vorliegt; HX liefert nur die Intensitaet dort, wo HymecNG
-# bereits eine Klasse hat.
+# Es wird nichts erweitert und kein Typ geraten -> einfach Regen (Intensitaet von HX).
 
 NODATA_CLASS = -1
 NODATA_BYTE = 255
@@ -305,7 +303,7 @@ def load_px250_rate_native(ts: datetime, class_grid: dict) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------- #
-# HYBRID-STRATEGIE: HymecNG fuer Detektion + Art, HX fuer Intensitaet
+# HYBRID-STRATEGIE: HX fuer Detektion + Intensitaet, HymecNG fuer Art
 # --------------------------------------------------------------------------- #
 def refine_with_hybrid_strategy(
     class_arr: np.ndarray,
@@ -350,8 +348,13 @@ def refine_with_hybrid_strategy(
     m = (class_arr == 6) & has_rain & (refined == 6)
     refined[m] = SLEET_MMH_THRESHOLDS[0][2]
 
-    # Keine Luecken-Behandlung: Pixel ohne HymecNG-Klasse bleiben unveraendert,
-    # auch wenn HX dort Niederschlag sieht.
+    # Luecken: HX sieht Niederschlag, HymecNG hat keine Klasse -> Regen.
+    cls = np.where(class_arr == 2, 3, class_arr)
+    gap = has_rain & ~np.isin(cls, PRECIP_SOURCE_CODES)
+    for lower, upper, new_code in RAIN_MMH_THRESHOLDS:
+        m = gap & (rate >= lower) & (rate < upper)
+        refined[m] = new_code
+
     return refined
 
 
