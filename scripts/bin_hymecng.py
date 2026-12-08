@@ -44,8 +44,8 @@ RAIN_MMH_THRESHOLDS: list[tuple[float, float, int]] = [
     (5.1, float("inf"), 33),
 ]
 SNOW_MMH_THRESHOLDS: list[tuple[float, float, int]] = [
-    (0.019, 1.0, 71),
-    (1.0, 4.0, 72),
+    (0.019, 0.4, 71),
+    (0.4, 4.0, 72),
     (4.0, float("inf"), 73),
 ]
 SLEET_MMH_THRESHOLDS: list[tuple[float, float, int]] = [
