@@ -47,6 +47,20 @@ jobs:
 
       - run: pip install -r requirements.txt
 
+      # Niederschlagsart kommt aus dem R2 des StrikeCast-Accounts (anderer Account als das Radar-R2),
+      # deshalb eigene Zugangsdaten nur fuer diesen Schritt. ptype_fill.py liest ./niederschlagsart.nc
+      # Fehlt die Datei, laeuft die Pipeline weiter.
+      - name: Download niederschlagsart.nc aus R2 (StrikeCast-Account)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.PTYPE_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.PTYPE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          aws s3 cp "s3://${{ secrets.PTYPE_BUCKET }}/niederschlagsart/niederschlagsart.nc" niederschlagsart.nc \
+            --endpoint-url "https://${{ secrets.PTYPE_ACCOUNT_ID }}.r2.cloudflarestorage.com" \
+            && ls -lh niederschlagsart.nc \
+            || echo "::warning::niederschlagsart.nc nicht in R2 - Fuellung laeuft ohne"
+
       # Kein festes sleep mehr: die Skripte pollen selbst und starten sofort
       - name: Download, Verarbeitung und Veroeffentlichung (PX250 und HymecNG parallel)
         run: |
