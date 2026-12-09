@@ -59,6 +59,8 @@ RAIN_MMH_THRESHOLDS: list[tuple[float, float, int]] = [
 SNOW_MMH_THRESHOLDS: list[tuple[float, float, int]] = [
     (0.019, 0.4, 71),
     (0.4, 4.0, 72),
+    (0.019, 0.4, 71),
+    (0.4, 4.0, 72),
     (4.0, float("inf"), 73),
 ]
 SLEET_MMH_THRESHOLDS: list[tuple[float, float, int]] = [
@@ -68,6 +70,12 @@ SLEET_MMH_THRESHOLDS: list[tuple[float, float, int]] = [
 
 MIN_PRECIP_RATE_MMH = 0.019
 
+# Luecken-Pixel (HX sieht Niederschlag, HymecNG hat dort keine Klasse):
+# Es wird nichts ergaenzt. HymecNG bestimmt allein, ob und welcher Typ
+# Niederschlag vorliegt; HX liefert nur die Intensitaet dort, wo HymecNG
+# bereits eine Klasse hat.
+
+NODATA_CLASS = -1
 NODATA_CLASS = -1        # HymecNG nodata (255): ausserhalb des Bereichs
 UNDETECT_CLASS = -2      # HymecNG undetect (254): im Radarbereich, aber ohne Klasse
 NODATA_BYTE = 255
@@ -314,7 +322,7 @@ def load_px250_rate_native(ts: datetime, class_grid: dict) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------- #
-# HYBRID-STRATEGIE: HX fuer Detektion + Intensitaet, HymecNG/nc fuer Art
+# HYBRID-STRATEGIE: HymecNG fuer Detektion + Art, HX fuer Intensitaet
 # --------------------------------------------------------------------------- #
 def refine_with_hybrid_strategy(
     class_arr: np.ndarray,
@@ -359,6 +367,8 @@ def refine_with_hybrid_strategy(
     m = (class_arr == 6) & has_rain & (refined == 6)
     refined[m] = SLEET_MMH_THRESHOLDS[0][2]
 
+    # Keine Luecken-Behandlung: Pixel ohne HymecNG-Klasse bleiben unveraendert,
+    # auch wenn HX dort Niederschlag sieht.
     return refined
 
 
