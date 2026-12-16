@@ -82,8 +82,7 @@ NODATA_BYTE = 255
 THUNDER_CODE = 200
 STRONG_THUNDER_CODE = 201
 
-LIGHTNING_BASE_URL = "https://radar.wetterstation-neustadt.de/blitze/archive/"
-LIGHTNING_BACKUP_URL = "https://nowsky.vercel.app/api/lightning"
+LIGHTNING_URL = "https://nowsky.vercel.app/api/lightning"
 LIGHTNING_WINDOW_MINUTES = 5
 # Native Pixel sind 1 km. Frueher 8 px im Web-Mercator-Bild (~0,65 km/px bei 50 N)
 # -> ca. 5 km Radius -> hier 5 Pixel.
@@ -379,26 +378,10 @@ def _window_ms(ts: datetime, minutes: int) -> tuple[int, int]:
     end = int(ts.timestamp() * 1000)
     return end - minutes * 60_000, end
 
-
-def _fetch_strikes_primary(ts: datetime, minutes: int) -> list[tuple[float, float]]:
-    ts_local = ts.astimezone(BERLIN)
-    url = f"{LIGHTNING_BASE_URL}{ts_local:%Y-%m-%d-%H%M}.json"
+def fetch_recent_strikes(ts: datetime, minutes: int = LIGHTNING_WINDOW_MINUTES) -> list[tuple[float, float]]:
+    ts_utc = ts.astimezone(timezone.utc)
+    url = f"{LIGHTNING_URL}/{ts_utc:%Y-%m-%d-%H:%M}"
     resp = requests.get(url, timeout=30)
-    if resp.status_code == 404:
-        print(f"Warnung: Primaerer Blitz-Feed liefert 404 ({url}) - nutze Backup-API.", file=sys.stderr)
-        raise FileNotFoundError(url)
-    resp.raise_for_status()
-
-    start_ms, end_ms = _window_ms(ts, minutes)
-    return [
-        (s["lat"], s["lon"])
-        for s in resp.json().get("strikes", [])
-        if start_ms <= s.get("t", 0) <= end_ms
-    ]
-
-
-def _fetch_strikes_backup(ts: datetime, minutes: int) -> list[tuple[float, float]]:
-    resp = requests.get(LIGHTNING_BACKUP_URL, timeout=30)
     resp.raise_for_status()
 
     start_ms, end_ms = _window_ms(ts, minutes)
@@ -408,14 +391,6 @@ def _fetch_strikes_backup(ts: datetime, minutes: int) -> list[tuple[float, float
         if start_ms <= t_ms <= end_ms:
             strikes.append((s["lat"], s["lon"]))
     return strikes
-
-
-def fetch_recent_strikes(ts: datetime, minutes: int = LIGHTNING_WINDOW_MINUTES) -> list[tuple[float, float]]:
-    try:
-        return _fetch_strikes_primary(ts, minutes)
-    except FileNotFoundError:
-        return _fetch_strikes_backup(ts, minutes)
-
 
 def apply_lightning_overlay(
     out_codes: np.ndarray,        # uint8, nativ, wird in-place veraendert
