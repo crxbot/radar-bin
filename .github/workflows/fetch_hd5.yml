@@ -11,10 +11,11 @@ env:
   MAX_KEEP: 12
 
 jobs:
-  # EIN Job statt Matrix: PX250-Komposit wird nur einmal geladen/berechnet und von HymecNG wiederverwendet
+  # EIN Job statt Matrix: PX250-Komposit wird nur einmal geladen/berechnet und von HymecNG wiederverwendet.
+  # OPERA (EUMETSAT) laeuft als dritte, optionale Pipeline im selben Job.
   radar:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     env:
       R2_BUCKET: ${{ secrets.R2_BUCKET }}
       R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
@@ -62,7 +63,7 @@ jobs:
             || echo "::warning::niederschlagsart.nc nicht in R2 - Fuellung laeuft ohne"
 
       # Kein festes sleep mehr: die Skripte pollen selbst und starten sofort
-      - name: Download, Verarbeitung und Veroeffentlichung (PX250 und HymecNG parallel)
+      - name: Download, Verarbeitung und Veroeffentlichung (PX250, HymecNG und OPERA parallel)
         run: |
           mkdir -p data/hymecng
           HY_FILE="composite_HymecNG_${DATE}_${TIME}_000-hd5"
@@ -89,6 +90,29 @@ jobs:
           ) &
           HY_PID=$!
 
+          # OPERA (EUMETSAT, Europa-Komposit) im Hintergrund pollen.
+          # Die Datei ist erst ca. SLOT + 4 min da (Minute :04, :09, :14 ...), vorher gar nicht erst fragen.
+          OP_FILE="OPERA@${DATE}T${TIME}@0@DBZH.h5"
+          OP_URL="https://s3.r1.cloud.eumetsat.int/openradar-24h/$(date -u -d "@$SLOT_EPOCH" +%Y/%m/%d)/OPERA/COMP/${OP_FILE}"
+          mkdir -p data/opera
+          (
+            TARGET=$(( SLOT_EPOCH + 240 ))
+            NOW=$(date -u +%s)
+            if [ "$NOW" -lt "$TARGET" ]; then
+              echo "[OPERA] Warte $(( TARGET - NOW )) s bis SLOT+240 s ..."
+              sleep $(( TARGET - NOW ))
+            fi
+            for i in $(seq 1 60); do
+              CODE=$(curl -s -o "$RUNNER_TEMP/op.tmp" -w "%{http_code}" --connect-timeout 10 --max-time 60 "$OP_URL" || echo 000)
+              if [ "$CODE" = "200" ] && [ -s "$RUNNER_TEMP/op.tmp" ]; then
+                mv "$RUNNER_TEMP/op.tmp" "data/opera/$OP_FILE"; echo "[OPERA] da (Versuch $i)"; exit 0
+              fi
+              sleep 3
+            done
+            exit 1
+          ) &
+          OP_PID=$!
+
           set +e
 
           # PX250: sofort verarbeiten und direkt im Hintergrund hochladen,
@@ -110,6 +134,18 @@ jobs:
             RC=0
           else
             RC=1
+          fi
+
+          # OPERA ist optional: Fehler dort sind nur Warnungen und aendern den Exit-Code nicht
+          if wait $OP_PID; then
+            if python scripts/bin_opera.py \
+               && bash scripts/publish.sh opera scripts/meta_opera.py output/opera opera; then
+              echo "[OPERA] veroeffentlicht"
+            else
+              echo "::warning::OPERA Verarbeitung/Veroeffentlichung fehlgeschlagen"
+            fi
+          else
+            echo "::warning::OPERA-Datei nicht verfuegbar"
           fi
 
           # PX250-Upload noch abwarten; ein Fehler dort ist nur eine Warnung
