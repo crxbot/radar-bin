@@ -29,7 +29,6 @@ import numpy as np
 import requests
 from pyproj import Transformer
 
-from fog_fill import add_fog
 from bin_px250 import COMP_PROJDEF, LL_X, LL_Y, build_composite_cached   # liegt im selben scripts/-Ordner
 from ptype_fill import fill_unclassified_from_nc, FILL_SOURCE_CODES
 
@@ -48,7 +47,6 @@ FILENAME_RE = re.compile(r"composite_HymecNG_(\d{8})_(\d{4})_(\d{3})-hd5")
 #   4/5 gefrierender Regen             61/62 Schneeregen leicht / maessig+
 #   71/72/73 Schnee leicht/maessig/stark
 #   8 Graupel, 9/10 Hagel
-#   45 Nebel (nur ohne Niederschlag, siehe fog_fill.py)
 #   200 Blitz, 201 Blitz in Hagelzone
 HAIL_CLASSES = {9, 10}
 
@@ -502,9 +500,6 @@ def main() -> None:
     print("Wende Hybrid-Strategie an (HX + HymecNG)...")
     class_arr = refine_with_hybrid_strategy(class_arr, rate)
 
-    # Nebel nur in trockene Pixel
-    class_arr, fog_info = add_fog(class_arr, rate, ts, grid, MIN_PRECIP_RATE_MMH)
-
     # uint8
     out_codes = class_arr.copy()
     out_codes[out_codes < 0] = NODATA_BYTE
@@ -541,7 +536,6 @@ def main() -> None:
         "ll_x": ll_x,
         "ll_y": ll_y,
         "rowOrder": "north-to-south",
-        "fog": fog_info,
         "phase_correction": phase_info,     # aendert sich pro Lauf / Zeitschritt (None, wenn nc nicht nutzbar)
     }
     print("Client-Metadaten:", json.dumps(meta))
