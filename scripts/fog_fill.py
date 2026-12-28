@@ -1,19 +1,20 @@
 """Traegt Nebel als Code 45 in das HymecNG-Raster ein (nur in trockene Pixel).
 
-  1. ICON-D2-RUC: "ww" 45/48 aus niederschlagsart.nc (stuendlich)
-  2. msg_fes:clm     -> Nebel streichen, wo der Satellit klar sieht   (bei jedem Lauf neu)
-  3. mtg_fd:rgb_fog  -> nur nachts: Nebel/tiefen Stratus ergaenzen    (bei jedem Lauf neu)
+  1. ICON-D2-RUC: "ww" 45/48 aus niederschlagsart.nc
+  2. msg_fes:clm    -> Nebel streichen, wo klar (ausser rgb_fog zeigt Nebel)
+  3. mtg_fd:rgb_fog -> nur nachts: klare Pixel streichen, Nebel nahe ICON-Nebel ergaenzen
 """
 import datetime as dt
 import io
 import sys
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import requests
 import xarray as xr
 from PIL import Image
-from scipy.ndimage import median_filter
+from scipy.ndimage import binary_dilation, median_filter
 
 from ptype_fill import _grid_indices, _sample_nearest, _time_bracket
 
@@ -22,11 +23,13 @@ WMS = "https://view.eumetsat.int/geoserver/wms"
 FOG_CODE = 45
 DRY_CLASSES = (0, -2)        # 0 = kein Niederschlag, -2 = undetect; nodata (-1) bleibt 255
 NIGHT_SUN_DEG = -6.0
-DELAYS_MIN = (5, 15, 25)     # erst das neueste Bild versuchen, dann aeltere
-# Schwellen fuer das Nebelbild
-FOG_BTD_MIN_K = 2.0          # BT10.5 - BT3.8; hoeher = weniger Nebel
-SPLIT_MIN_K = -2.0           # BT12.3 - BT10.5; darunter duenne Eiswolken
-TOP_MIN_K = 263.0            # kaeltere Oberseiten (< -10 Grad C) sind kein Nebel
+DELAYS_MIN = (5, 15, 25, 35)
+# Schwellen fuer das Nebelbild (selbst gewaehlt, anpassbar)
+FOG_BTD_MIN_K = 2.0          # ab hier Wassertropfen
+CLEAR_BTD_MAX_K = 1.5        # darunter (und warm, keine duenne Eiswolke) = klar
+SPLIT_MIN_K = -2.0
+TOP_MIN_K = 263.0
+ADD_RADIUS_PX = 10           # nur so nah am ICON-Nebel ergaenzen (0,02 Grad: ca. 15-20 km)
 
 
 def sun_elevation(t, lat=51.0, lon=10.0):
@@ -66,49 +69,63 @@ def is_clear(rgb):
     return ((g - r > 60) & (g - b > 60)) | ((b - r > 60) & (b - g > 60))
 
 
-def decode_night_rgb(rgb):
-    """Farbwerte 0..255 -> Messwerte (Night-Microphysics-Skalierung, Gamma 1, 5x5-Median)."""
+def classify_night_rgb(rgb):
+    """Rueckgabe (nebel, klar) aus dem Nachtbild."""
     m = median_filter(rgb, size=(5, 5, 1)).astype(np.float32) / 255.0
     d_split = -4.0 + m[..., 0] * 6.0         # BT12.3 - BT10.5 in K
-    d_fog = -4.0 + m[..., 1] * 10.0          # BT10.5 - BT3.8 in K
-    bt105 = 243.0 + m[..., 2] * 50.0         # Temperatur der Oberseite in K
-    return d_split, d_fog, bt105
+    d_fog = m[..., 1] * 10.0                 # BT10.5 - BT3.8 (0..10 aus Bildfarben abgeleitet)
+    bt105 = 243.0 + m[..., 2] * 50.0
+    solid = (d_split >= SPLIT_MIN_K) & (bt105 >= TOP_MIN_K)
+    return solid & (d_fog >= FOG_BTD_MIN_K), solid & (d_fog < CLEAR_BTD_MAX_K)
 
 
-def is_night_fog(rgb):
-    """Nebel/tiefer Stratus: Wassertropfen, keine duenne Eiswolke, warme Oberseite."""
-    d_split, d_fog, bt105 = decode_night_rgb(rgb)
-    return (d_fog >= FOG_BTD_MIN_K) & (d_split >= SPLIT_MIN_K) & (bt105 >= TOP_MIN_K)
+def apply_satellite(icon, ts, lat, lon):
+    sun = sun_elevation(ts)
+    night = sun < NIGHT_SUN_DEG
+    sources = ["ICON-D2-RUC WW 45/48"]
+    stats = {"sun_elevation_deg": round(sun, 1), "night_fog_rgb_active": False}
+    empty = np.zeros(icon.shape, bool)
+    clear, rgb_fog, rgb_clear = empty, empty, empty
 
-
-def apply_satellite(fog, ts, lat, lon):
-    """ICON-Nebel (nc-Gitter) mit den aktuellen EUMETSAT-Bildern verrechnen."""
-    stats = {"icon_fog_pixels": int(fog.sum()),
-             "sun_elevation_deg": round(sun_elevation(ts), 1)}
-    clear = np.zeros(fog.shape, bool)
     try:
         rgb, t = fetch("msg_fes:clm", ts, 15, lat, lon)
         clear = is_clear(rgb)
-        stats.update(clm_time=t.isoformat(), removed_cloud_clear_pixels=int((fog & clear).sum()))
-        fog = fog & ~clear
+        local = t.astimezone(ZoneInfo("Europe/Berlin")).strftime("%Y-%m-%d-%H%M")
+        stats["cloud_check"] = {"id": local, "timestamp": t.isoformat(),
+                                "age_min": round((ts - t).total_seconds() / 60, 1)}
+        sources.append(f"Satellit-Wolken ({local})")
     except RuntimeError as e:
         print(f"Warnung: Wolkenmaske fehlt ({e})", file=sys.stderr)
 
-    if sun_elevation(ts) < NIGHT_SUN_DEG:
+    if night:
         try:
             rgb, t = fetch("mtg_fd:rgb_fog", ts, 10, lat, lon)
-            add = is_night_fog(rgb) & ~clear & ~fog
-            stats.update(rgb_time=t.isoformat(), added_rgb_fog_pixels=int(add.sum()))
-            fog = fog | add
+            rgb_fog, rgb_clear = classify_night_rgb(rgb)
+            stats["night_fog_rgb_active"] = True
+            stats["mtg_fog_rgb"] = {"layer": "mtg_fd:rgb_fog", "slot_utc": t.isoformat()}
+            sources.append("MTG rgb_fog (Nacht)")
         except RuntimeError as e:
             print(f"Warnung: rgb_fog fehlt ({e})", file=sys.stderr)
 
-    stats["final_fog_pixels"] = int(fog.sum())
-    return fog, stats
+    cut_cloud = icon & clear & ~rgb_fog
+    fog = icon & ~cut_cloud
+    cut_rgb = fog & rgb_clear
+    fog = fog & ~cut_rgb
+    add = rgb_fog & ~fog & binary_dilation(icon, iterations=ADD_RADIUS_PX)
+    fog = fog | add
+
+    stats.update(icon_fog_pixels=int(icon.sum()),
+                 removed_cloud_clear_pixels=int(cut_cloud.sum()),
+                 removed_rgb_clear_pixels=int(cut_rgb.sum()),
+                 added_rgb_fog_pixels=int(add.sum()),
+                 final_fog_pixels=int(fog.sum()))
+    meta = {"fog_source": " + ".join(sources),
+            "fog_analysis": {"sources": sources, **stats}}
+    return fog, meta
 
 
 def add_fog(class_arr, rate, ts, grid, min_rate=0.019, nc_path=NC_PATH):
-    """Rueckgabe (class_arr, info). info ist None, wenn die nc nicht nutzbar war."""
+    """ts muss UTC mit Zeitzone sein. Rueckgabe (class_arr, meta); meta None ohne nc."""
     try:
         with xr.open_dataset(nc_path) as ds:
             t = np.datetime64(ts.replace(tzinfo=None), "ns")
@@ -121,7 +138,7 @@ def add_fog(class_arr, rate, ts, grid, min_rate=0.019, nc_path=NC_PATH):
         print(f"Warnung: kein Nebel, {nc_path} nicht nutzbar ({e}).", file=sys.stderr)
         return class_arr, None
 
-    fog, stats = apply_satellite(icon, ts, lat, lon)
+    fog, meta = apply_satellite(icon, ts, lat, lon)
     data = xr.Dataset({"fog": (("time", "lat", "lon"), fog[None].astype(np.uint8))},
                       coords={"time": [times[i]], "lat": lat, "lon": lon})
     values = _sample_nearest(data, "fog", 0, _grid_indices(data, grid))
@@ -131,6 +148,6 @@ def add_fog(class_arr, rate, ts, grid, min_rate=0.019, nc_path=NC_PATH):
         mask &= ~(rate >= min_rate)      # NaN zaehlt nicht als Niederschlag
     out = class_arr.copy()
     out[mask] = FOG_CODE
-    stats["pixels"] = int(mask.sum())
-    print(f"Nebel: {stats['pixels']} Pixel als {FOG_CODE} eingetragen. {stats}")
-    return out, stats
+    meta["fog_analysis"]["pixels"] = int(mask.sum())
+    print(f"Nebel: {int(mask.sum())} Pixel als {FOG_CODE} eingetragen. {meta}")
+    return out, meta
