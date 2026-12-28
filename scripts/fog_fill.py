@@ -2,7 +2,7 @@
 
   1. ICON-D2-RUC: "ww" 45/48 aus niederschlagsart.nc
   2. msg_fes:clm    -> Nebel streichen, wo klar (ausser rgb_fog zeigt Nebel)
-  3. mtg_fd:rgb_fog -> nur nachts: klare Pixel streichen, Nebel nahe ICON-Nebel ergaenzen
+  3. mtg_fd:rgb_fog -> nur nachts: klare Pixel streichen, Nebel ergaenzen
 """
 import datetime as dt
 import io
@@ -14,7 +14,7 @@ import numpy as np
 import requests
 import xarray as xr
 from PIL import Image
-from scipy.ndimage import binary_dilation, median_filter
+from scipy.ndimage import median_filter
 
 from ptype_fill import _grid_indices, _sample_nearest, _time_bracket
 
@@ -25,11 +25,10 @@ DRY_CLASSES = (0, -2)        # 0 = kein Niederschlag, -2 = undetect; nodata (-1)
 NIGHT_SUN_DEG = -6.0
 DELAYS_MIN = (5, 15, 25, 35)
 # Schwellen fuer das Nebelbild (selbst gewaehlt, anpassbar)
-FOG_BTD_MIN_K = 2.0          # ab hier Wassertropfen
+FOG_BTD_MIN_K = 5.0          # ab hier Nebel (Gruenwert ab ca. 128 von 255)
 CLEAR_BTD_MAX_K = 1.5        # darunter (und warm, keine duenne Eiswolke) = klar
 SPLIT_MIN_K = -2.0
 TOP_MIN_K = 263.0
-ADD_RADIUS_PX = 10           # nur so nah am ICON-Nebel ergaenzen (0,02 Grad: ca. 15-20 km)
 
 
 def sun_elevation(t, lat=51.0, lon=10.0):
@@ -111,7 +110,7 @@ def apply_satellite(icon, ts, lat, lon):
     fog = icon & ~cut_cloud
     cut_rgb = fog & rgb_clear
     fog = fog & ~cut_rgb
-    add = rgb_fog & ~fog & binary_dilation(icon, iterations=ADD_RADIUS_PX)
+    add = rgb_fog & ~fog
     fog = fog | add
 
     stats.update(icon_fog_pixels=int(icon.sum()),
