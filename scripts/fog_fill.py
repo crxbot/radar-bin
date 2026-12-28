@@ -23,6 +23,10 @@ FOG_CODE = 45
 DRY_CLASSES = (0, -2)        # 0 = kein Niederschlag, -2 = undetect; nodata (-1) bleibt 255
 NIGHT_SUN_DEG = -6.0
 DELAYS_MIN = (5, 15, 25)     # erst das neueste Bild versuchen, dann aeltere
+# Schwellen fuer das Nebelbild
+FOG_BTD_MIN_K = 2.0          # BT10.5 - BT3.8; hoeher = weniger Nebel
+SPLIT_MIN_K = -2.0           # BT12.3 - BT10.5; darunter duenne Eiswolken
+TOP_MIN_K = 263.0            # kaeltere Oberseiten (< -10 Grad C) sind kein Nebel
 
 
 def sun_elevation(t, lat=51.0, lon=10.0):
@@ -62,16 +66,25 @@ def is_clear(rgb):
     return ((g - r > 60) & (g - b > 60)) | ((b - r > 60) & (b - g > 60))
 
 
+def decode_night_rgb(rgb):
+    """Farbwerte 0..255 -> Messwerte (Night-Microphysics-Skalierung, Gamma 1, 5x5-Median)."""
+    m = median_filter(rgb, size=(5, 5, 1)).astype(np.float32) / 255.0
+    d_split = -4.0 + m[..., 0] * 6.0         # BT12.3 - BT10.5 in K
+    d_fog = -4.0 + m[..., 1] * 10.0          # BT10.5 - BT3.8 in K
+    bt105 = 243.0 + m[..., 2] * 50.0         # Temperatur der Oberseite in K
+    return d_split, d_fog, bt105
+
+
 def is_night_fog(rgb):
-    """rgb_fog: Nebel/tiefer Stratus = hellblau-tuerkis bis hellgruen (5x5-Median gegen Rauschen)."""
-    m = median_filter(rgb, size=(5, 5, 1))
-    r, g, b = m[..., 0], m[..., 1], m[..., 2]
-    return (g >= 150) & (g - r >= 30) & (b >= 120) & (b <= g + 15)
+    """Nebel/tiefer Stratus: Wassertropfen, keine duenne Eiswolke, warme Oberseite."""
+    d_split, d_fog, bt105 = decode_night_rgb(rgb)
+    return (d_fog >= FOG_BTD_MIN_K) & (d_split >= SPLIT_MIN_K) & (bt105 >= TOP_MIN_K)
 
 
 def apply_satellite(fog, ts, lat, lon):
     """ICON-Nebel (nc-Gitter) mit den aktuellen EUMETSAT-Bildern verrechnen."""
-    stats = {"icon_fog_pixels": int(fog.sum())}
+    stats = {"icon_fog_pixels": int(fog.sum()),
+             "sun_elevation_deg": round(sun_elevation(ts), 1)}
     clear = np.zeros(fog.shape, bool)
     try:
         rgb, t = fetch("msg_fes:clm", ts, 15, lat, lon)
