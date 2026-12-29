@@ -2,10 +2,11 @@ name: Cleanup Old Workflow Runs
 
 on:
   workflow_run:
-    workflows: ["Radar Pipeline"] # oder "*" für alle Workflows
+    workflows: ["Radar Pipeline"]
     types:
       - completed  # Löst aus, sobald ein Run fertig ist
-permissions: 
+
+permissions:
   actions: write
 
 jobs:
@@ -17,41 +18,33 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
-            // ID des gerade abgeschlossenen Runs
+            // ID des gerade abgeschlossenen Runs (bleibt erhalten)
             const currentRunId = context.payload.workflow_run.id;
 
-            // Hole alle Workflow Runs für dieses Workflow
-            let page = 1;
-            let hasMore = true;
+            // 1. Erst ALLE Runs einsammeln
+            const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: context.payload.workflow_run.workflow_id,
+              per_page: 100
+            });
 
-            while (hasMore) {
-              const runsResponse = await github.rest.actions.listWorkflowRuns({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id: context.payload.workflow_run.workflow_id,
-                status: 'completed',
-                per_page: 100,
-                page
-              });
+            // Lokal filtern: mit status-Parameter liefert die API max. 1000 Treffer
+            const oldRuns = runs.filter(
+              run => run.status === 'completed' && run.id !== currentRunId
+            );
+            console.log(`${oldRuns.length} alte Runs gefunden`);
 
-              const runs = runsResponse.data.workflow_runs;
-              if (runs.length === 0) break;
-
-              for (const run of runs) {
-                if (run.id !== currentRunId) {
-                  console.log(`Lösche Run ${run.id} (${run.created_at})`);
-                  try {
-                    await github.rest.actions.deleteWorkflowRun({
-                      owner: context.repo.owner,
-                      repo: context.repo.repo,
-                      run_id: run.id
-                    });
-                  } catch (err) {
-                    console.log(`Fehler beim Löschen von Run ${run.id}: ${err.message}`);
-                  }
-                }
+            // 2. Dann löschen
+            for (const run of oldRuns) {
+              try {
+                await github.rest.actions.deleteWorkflowRun({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  run_id: run.id
+                });
+                console.log(`Gelöscht: ${run.id} (${run.created_at})`);
+              } catch (err) {
+                console.log(`Fehler beim Löschen von Run ${run.id}: ${err.message}`);
               }
-
-              page++;
-              hasMore = runs.length === 100;
             }
