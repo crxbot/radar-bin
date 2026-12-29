@@ -334,6 +334,7 @@ def fill_unclassified_from_nc(class_arr, rate, ts, grid, min_rate=0.019, nc_path
 # --------------------------------------------------------------------------- #
 FOG_PATH = Path("fog.nc")
 CODE_FOG = 45
+FOG_MIN_PROB = 50.0               # ab diesem Wert wird Nebel eingetragen
 
 
 def apply_fog(out_codes, class_arr, rate, ts, grid, min_rate=0.019, fog_path=FOG_PATH):
@@ -344,12 +345,12 @@ def apply_fog(out_codes, class_arr, rate, ts, grid, min_rate=0.019, fog_path=FOG
         with xr.open_dataset(fog_path) as ds:
             t = np.datetime64(ts.replace(tzinfo=None), "ns")
             i0, i1, w = _time_bracket(ds["time"].values.astype("datetime64[ns]"), t)
-            fog = _sample_nearest(ds, "fog", i1 if w >= 0.5 else i0, _grid_indices(ds, grid))
+            fog = _sample_nearest_t(ds, "fog_prob", (i0, i1), w, _grid_indices(ds, grid))
     except (OSError, ValueError, KeyError) as e:
         print(f"Warnung: {fog_path} nicht nutzbar ({e}) - kein Nebel.", file=sys.stderr)
         return 0
 
-    m = (fog == CODE_FOG) & np.isin(class_arr, (0, -2))
+    m = (fog >= FOG_MIN_PROB) & np.isin(class_arr, (0, -2))
     if rate is not None:
         m &= ~(rate >= min_rate)          # NaN zaehlt als "kein Niederschlag"
     out_codes[m] = CODE_FOG
