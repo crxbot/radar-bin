@@ -327,3 +327,30 @@ def fill_unclassified_from_nc(class_arr, rate, ts, grid, min_rate=0.019, nc_path
     print(f"Fuellung nach Stufe: prob {n1}, ptype_dominant {n2}, tw_sfc {n3}, Nachbar {n4}, "
           f"ungefuellt {n_src - filled}")
     return out, info
+
+
+# --------------------------------------------------------------------------- #
+# Nebel aus fog.nc
+# --------------------------------------------------------------------------- #
+FOG_PATH = Path("fog.nc")
+CODE_FOG = 45
+
+
+def apply_fog(out_codes, class_arr, rate, ts, grid, min_rate=0.019, fog_path=FOG_PATH):
+    """Traegt Code 45 ins native 1-km-Raster ein (naechster Nachbar, naechster Zeitschritt).
+    Nur im Radarbereich ohne Niederschlag: HymecNG-Klasse 0 oder undetect (-2) und HX nicht >= min_rate.
+    out_codes (uint8) wird direkt geaendert. Rueckgabe: Anzahl Nebelpixel."""
+    try:
+        with xr.open_dataset(fog_path) as ds:
+            t = np.datetime64(ts.replace(tzinfo=None), "ns")
+            i0, i1, w = _time_bracket(ds["time"].values.astype("datetime64[ns]"), t)
+            fog = _sample_nearest(ds, "fog", i1 if w >= 0.5 else i0, _grid_indices(ds, grid))
+    except (OSError, ValueError, KeyError) as e:
+        print(f"Warnung: {fog_path} nicht nutzbar ({e}) - kein Nebel.", file=sys.stderr)
+        return 0
+
+    m = (fog == CODE_FOG) & np.isin(class_arr, (0, -2))
+    if rate is not None:
+        m &= ~(rate >= min_rate)          # NaN zaehlt als "kein Niederschlag"
+    out_codes[m] = CODE_FOG
+    return int(m.sum())

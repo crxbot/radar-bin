@@ -60,6 +60,9 @@ jobs:
             --endpoint-url "https://${{ secrets.PTYPE_ACCOUNT_ID }}.r2.cloudflarestorage.com" \
             && ls -lh niederschlagsart.nc \
             || echo "::warning::niederschlagsart.nc nicht in R2 - Fuellung laeuft ohne"
+          aws s3 cp "s3://${{ secrets.PTYPE_BUCKET }}/fog/fog.nc" fog.nc \
+            --endpoint-url "https://${{ secrets.PTYPE_ACCOUNT_ID }}.r2.cloudflarestorage.com" \
+            || echo "::warning::fog.nc nicht in R2 - Karte ohne Nebel"
 
       # Kein festes sleep mehr: die Skripte pollen selbst und starten sofort
       - name: Download, Verarbeitung und Veroeffentlichung (PX250 und HymecNG parallel)

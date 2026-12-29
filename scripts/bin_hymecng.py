@@ -30,7 +30,7 @@ import requests
 from pyproj import Transformer
 
 from bin_px250 import COMP_PROJDEF, LL_X, LL_Y, build_composite_cached   # liegt im selben scripts/-Ordner
-from ptype_fill import fill_unclassified_from_nc, FILL_SOURCE_CODES
+from ptype_fill import apply_fog, fill_unclassified_from_nc, FILL_SOURCE_CODES
 
 # --------------------------------------------------------------------------- #
 # Konfiguration
@@ -47,6 +47,7 @@ FILENAME_RE = re.compile(r"composite_HymecNG_(\d{8})_(\d{4})_(\d{3})-hd5")
 #   4/5 gefrierender Regen             61/62 Schneeregen leicht / maessig+
 #   71/72/73 Schnee leicht/maessig/stark
 #   8 Graupel, 9/10 Hagel
+#   45 Nebel (aus fog.nc)
 #   200 Blitz, 201 Blitz in Hagelzone
 HAIL_CLASSES = {9, 10}
 
@@ -504,6 +505,10 @@ def main() -> None:
     out_codes = class_arr.copy()
     out_codes[out_codes < 0] = NODATA_BYTE
     out_codes = out_codes.astype(np.uint8)
+
+    # Nebel (nur wo kein Niederschlag ist)
+    n_fog = apply_fog(out_codes, class_arr, rate, ts, grid, MIN_PRECIP_RATE_MMH)
+    print(f"{n_fog} Nebelpixel (45) eingetragen.")
 
     # Blitze
     try:
